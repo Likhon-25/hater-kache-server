@@ -25,13 +25,19 @@ export async function connectToMongoDB() {
 }
 
 const connectClient = await connectToMongoDB();
-const db = connectClient.db('hater-kache');
-const usersCollection = db.collection('users');
-
+const db = connectClient.db('haterKache');
+const users = db.collection('users');
+const services = db.collection('services');
 
 app.get('/', (req, res) => {
   res.send('Hater Kache Server is running');
 });
+
+app.get('/users', async(req, res) =>{
+    const cursor = users.find({})
+    const result = await cursor.toArray();
+    res.send(result)
+})
 
 app.listen(PORT, () => {
   console.log(` Hater Kache server is running on port: ${PORT}`);
