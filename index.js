@@ -28,6 +28,7 @@ export async function connectToMongoDB() {
 
 const connectClient = await connectToMongoDB();
 const db = connectClient.db("haterKache");
+const authUsers = db.collection("user");
 const users = db.collection("users");
 const services = db.collection("services");
 const bookings = db.collection("bookings");
@@ -43,15 +44,17 @@ app.get("/users", async (req, res) => {
   res.send(result);
 });
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // Services Related API
 
 app.get("/services", async (req, res) => {
   const query = {};
 
-  if (req.query) {
-    if (req.query.servicesType) {
-      query.servicesType = req.query.servicesType;
-    }
+  if (req.query.servicesType) {
+    query.servicesType = req.query.servicesType;
   }
 
   if (req.query.technicianEmail) {
@@ -67,7 +70,38 @@ app.get("/services", async (req, res) => {
     query.approvalStatus = req.query.approvalStatus;
   }
 
-  const result = await services.find(query).sort({ createdAt: -1 }).toArray();
+  // Server-side search by title or category
+  const search = String(req.query.search || "").trim();
+  if (search) {
+    const searchRegex = new RegExp(escapeRegex(search), "i");
+    query.$or = [{ title: searchRegex }, { category: searchRegex }];
+  }
+
+  // Server-side category filter (also maps "AC" -> "Air Conditioner")
+  const category = String(req.query.category || "").trim();
+  if (category && category.toLowerCase() !== "all") {
+    if (category.toLowerCase() === "ac") {
+      query.category = { $in: ["AC", "Air Conditioner"] };
+    } else {
+      query.category = new RegExp(`^${escapeRegex(category)}$`, "i");
+    }
+  }
+
+  // Server-side service mode filter
+  const serviceMode = String(req.query.serviceMode || "").trim();
+  if (serviceMode && serviceMode.toLowerCase() !== "all") {
+    query.serviceMode = serviceMode;
+  }
+
+  // Server-side sorting
+  let sortOption = { createdAt: -1 };
+  if (req.query.sort === "price-asc") {
+    sortOption = { basePrice: 1, createdAt: -1 };
+  } else if (req.query.sort === "price-desc") {
+    sortOption = { basePrice: -1, createdAt: -1 };
+  }
+
+  const result = await services.find(query).sort(sortOption).toArray();
   res.send(result);
 });
 
@@ -285,6 +319,79 @@ app.patch("/bookings/:id/cancel", async (req, res) => {
   res.send(result);
 });
 
+// A technician can move their own request through the workflow.
+// requested -> accepted / rejected
+// accepted  -> in-progress
+// in-progress -> completed (with a final amount)
+app.patch("/bookings/:id/status", async (req, res) => {
+  const { id } = req.params;
+  const { technicianEmail, status, finalAmount } = req.body || {};
+
+  const allowedStatuses = ["accepted", "rejected", "in-progress", "completed"];
+
+  const validFrom = {
+    accepted: ["requested"],
+    rejected: ["requested"],
+    "in-progress": ["accepted"],
+    completed: ["in-progress"],
+  };
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid booking id." });
+  }
+
+  if (!technicianEmail) {
+    return res.status(400).send({ message: "Technician email is required." });
+  }
+
+  if (!allowedStatuses.includes(status)) {
+    return res.status(400).send({ message: "Invalid status." });
+  }
+
+  const booking = await bookings.findOne({ _id: new ObjectId(id) });
+
+  if (!booking) {
+    return res.status(404).send({ message: "Booking not found." });
+  }
+
+  if (booking.technicianEmail !== technicianEmail) {
+    return res
+      .status(403)
+      .send({ message: "You can only update your own requests." });
+  }
+
+  if (!validFrom[status].includes(booking.status)) {
+    return res.status(409).send({
+      message: `A booking that is "${booking.status}" cannot move to "${status}".`,
+    });
+  }
+
+  const update = { status };
+
+  if (status === "completed") {
+    const amount = Number(finalAmount);
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res
+        .status(400)
+        .send({ message: "Final amount must be a positive number." });
+    }
+
+    update.finalAmount = amount;
+  }
+
+  const result = await bookings.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: update }
+  );
+
+  res.send({
+    ...result,
+    status,
+    finalAmount: update.finalAmount ?? booking.finalAmount,
+  });
+});
+
 // Payment history for the logged-in customer.
 app.get("/payments", async (req, res) => {
   const query = {};
@@ -295,6 +402,63 @@ app.get("/payments", async (req, res) => {
 
   const result = await payments.find(query).sort({ paidAt: -1 }).toArray();
   res.send(result);
+});
+
+// Update user profile (name, phone, area/address, bio, profile photo)
+app.patch("/api/profile", async (req, res) => {
+  const { email, name, phone, area, address, bio, image } = req.body || {};
+
+  if (!email) {
+    return res.status(400).send({ message: "Email is required." });
+  }
+
+  if (
+    !name &&
+    phone === undefined &&
+    area === undefined &&
+    address === undefined &&
+    bio === undefined &&
+    image === undefined
+  ) {
+    return res.status(400).send({ message: "No fields to update." });
+  }
+
+  const update = { updatedAt: new Date() };
+
+  if (name && name.trim()) {
+    update.name = name.trim();
+  }
+
+  if (phone !== undefined) {
+    update.phone = String(phone).trim();
+  }
+
+  const locationValue = area !== undefined ? area : address;
+  if (locationValue !== undefined) {
+    update.area = String(locationValue).trim();
+  }
+
+  if (bio !== undefined) {
+    update.bio = String(bio).trim();
+  }
+
+  if (image !== undefined && String(image).trim()) {
+    update.image = String(image).trim();
+  }
+
+  // BetterAuth stores logged-in accounts in the "user" collection.
+  const result = await authUsers.updateOne(
+    { email: email },
+    { $set: update }
+  );
+
+  // Also keep the "users" collection in sync if a record exists there.
+  await users.updateOne({ email: email }, { $set: update });
+
+  res.send({
+    acknowledged: result.acknowledged,
+    modifiedCount: result.modifiedCount,
+  });
 });
 
 app.listen(PORT, () => {
