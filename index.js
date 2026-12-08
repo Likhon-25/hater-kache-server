@@ -30,6 +30,8 @@ const connectClient = await connectToMongoDB();
 const db = connectClient.db("haterKache");
 const users = db.collection("users");
 const services = db.collection("services");
+const bookings = db.collection("bookings");
+const payments = db.collection("payments");
 
 app.get("/", (req, res) => {
   res.send("Hater Kache Server is running");
@@ -117,6 +119,181 @@ app.delete("/services/:id", async (req, res) => {
   }
 
   const result = await services.deleteOne({ _id: new ObjectId(id) });
+  res.send(result);
+});
+
+
+// Bookings Related API
+app.post("/bookings", async (req, res) => {
+  const {
+    serviceId,
+    customerName,
+    customerEmail,
+    customerPhone,
+    address,
+    preferredDate,
+    problemDescription,
+  } = req.body || {};
+
+  if (!serviceId || !ObjectId.isValid(serviceId)) {
+    return res.status(400).send({ message: "Invalid service id." });
+  }
+
+  const service = await services.findOne({ _id: new ObjectId(serviceId) });
+
+  if (!service) {
+    return res.status(404).send({ message: "Service not found." });
+  }
+
+  if (service.approvalStatus !== "approved" || service.isAvailable !== true) {
+    return res
+      .status(400)
+      .send({ message: "This service is not available for repair requests." });
+  }
+
+  const name = String(customerName || "").trim();
+  const email = String(customerEmail || "").trim();
+  const phone = String(customerPhone || "").trim();
+  const serviceAddress = String(address || "").trim();
+  const dateValue = String(preferredDate || "").trim();
+  const problem = String(problemDescription || "").trim();
+
+  if (!name || !email) {
+    return res
+      .status(400)
+      .send({ message: "Customer name and email are required." });
+  }
+
+  if (!phone) {
+    return res.status(400).send({ message: "Phone number is required." });
+  }
+
+  if (!serviceAddress) {
+    return res
+      .status(400)
+      .send({ message: "Service address is required." });
+  }
+
+  // Accept only YYYY-MM-DD dates that are today or later (local time).
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(now.getDate()).padStart(2, "0")}`;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue) || dateValue < today) {
+    return res
+      .status(400)
+      .send({ message: "Preferred date must be today or a future date." });
+  }
+
+  if (problem.length < 20) {
+    return res
+      .status(400)
+      .send({ message: "Problem description must be at least 20 characters." });
+  }
+
+  // A customer can only have one active request per service.
+  const activeBooking = await bookings.findOne({
+    customerEmail: email,
+    serviceId: String(service._id),
+    status: { $in: ["requested", "accepted", "in-progress"] },
+  });
+
+  if (activeBooking) {
+    return res.status(409).send({
+      message: "You already have an active request for this service",
+    });
+  }
+
+  const booking = {
+    serviceId: String(service._id),
+    serviceTitle: service.title,
+    serviceImage: service.serviceImage,
+    category: service.category,
+    basePrice: service.basePrice,
+    technicianName: service.technicianName,
+    technicianEmail: service.technicianEmail,
+    customerName: name,
+    customerEmail: email,
+    customerPhone: phone,
+    address: serviceAddress,
+    preferredDate: new Date(`${dateValue}T00:00:00.000Z`),
+    problemDescription: problem,
+    status: "requested",
+    finalAmount: service.basePrice,
+    paymentStatus: "unpaid",
+    createdAt: new Date(),
+  };
+
+  const result = await bookings.insertOne(booking);
+  res.send(result);
+});
+
+// Bookings for the logged-in customer (also supports technicianEmail/status).
+app.get("/bookings", async (req, res) => {
+  const query = {};
+
+  if (req.query.customerEmail) {
+    query.customerEmail = req.query.customerEmail;
+  }
+
+  if (req.query.technicianEmail) {
+    query.technicianEmail = req.query.technicianEmail;
+  }
+
+  if (req.query.status) {
+    query.status = req.query.status;
+  }
+
+  const result = await bookings.find(query).sort({ createdAt: -1 }).toArray();
+  res.send(result);
+});
+
+// A customer can cancel their own booking while it is still 'requested'.
+app.patch("/bookings/:id/cancel", async (req, res) => {
+  const { id } = req.params;
+  const { customerEmail } = req.body || {};
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid booking id." });
+  }
+
+  const booking = await bookings.findOne({ _id: new ObjectId(id) });
+
+  if (!booking) {
+    return res.status(404).send({ message: "Booking not found." });
+  }
+
+  if (!customerEmail || booking.customerEmail !== customerEmail) {
+    return res
+      .status(403)
+      .send({ message: "You can only cancel your own booking." });
+  }
+
+  if (booking.status !== "requested") {
+    return res
+      .status(409)
+      .send({ message: "Only requested bookings can be cancelled." });
+  }
+
+  const result = await bookings.updateOne(
+    { _id: new ObjectId(id) },
+    { $set: { status: "cancelled" } }
+  );
+
+  res.send(result);
+});
+
+// Payment history for the logged-in customer.
+app.get("/payments", async (req, res) => {
+  const query = {};
+
+  if (req.query.customerEmail) {
+    query.customerEmail = req.query.customerEmail;
+  }
+
+  const result = await payments.find(query).sort({ paidAt: -1 }).toArray();
   res.send(result);
 });
 
