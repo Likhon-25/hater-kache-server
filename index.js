@@ -230,6 +230,60 @@ app.delete("/services/:id", async (req, res) => {
   res.send(result);
 });
 
+// Protected admin action: approve or reject a technician's service.
+app.patch("/services/:id/approval", async (req, res) => {
+  const { id } = req.params;
+  const { approvalStatus, requesterEmail } = req.body || {};
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid service id." });
+  }
+
+  if (!["approved", "rejected", "pending"].includes(approvalStatus)) {
+    return res
+      .status(400)
+      .send({ message: "Approval status must be approved, rejected, or pending." });
+  }
+
+  if (!requesterEmail) {
+    return res.status(401).send({ message: "Admin access required." });
+  }
+
+  const requester = await authUsers.findOne({ email: requesterEmail });
+
+  if (!requester || requester.role !== "admin") {
+    return res
+      .status(403)
+      .send({ message: "Only admins can review services." });
+  }
+
+  const service = await services.findOne({ _id: new ObjectId(id) });
+
+  if (!service) {
+    return res.status(404).send({ message: "Service not found." });
+  }
+
+  // Rejected services are hidden from customers automatically because the
+  // public listing only returns approved + available services.
+  const update = {
+    approvalStatus,
+    reviewedAt: new Date(),
+    reviewedBy: requesterEmail,
+    updatedAt: new Date(),
+  };
+
+  const result = await services.updateOne(
+    { _id: service._id },
+    { $set: update }
+  );
+
+  res.send({
+    acknowledged: result.acknowledged,
+    modifiedCount: result.modifiedCount,
+    service: { ...service, ...update },
+  });
+});
+
 
 // Bookings Related API
 app.post("/bookings", async (req, res) => {
