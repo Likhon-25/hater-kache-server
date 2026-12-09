@@ -38,10 +38,84 @@ app.get("/", (req, res) => {
   res.send("Hater Kache Server is running");
 });
 
+// All registered accounts (BetterAuth "user" collection) for the admin panel.
 app.get("/users", async (req, res) => {
-  const cursor = users.find({});
-  const result = await cursor.toArray();
+  const result = await authUsers
+    .find({}, { projection: { emailVerified: 0 } })
+    .sort({ createdAt: -1 })
+    .toArray();
   res.send(result);
+});
+
+// Protected admin action: change another user's role.
+// Only an admin can do this, and an admin cannot change their own role.
+app.patch("/users/:id/role", async (req, res) => {
+  const { id } = req.params;
+  const { role, requesterEmail } = req.body || {};
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).send({ message: "Invalid user id." });
+  }
+
+  if (!["customer", "technician", "admin"].includes(role)) {
+    return res
+      .status(400)
+      .send({ message: "Role must be customer, technician, or admin." });
+  }
+
+  if (!requesterEmail) {
+    return res.status(401).send({ message: "Admin access required." });
+  }
+
+  const requester = await authUsers.findOne({ email: requesterEmail });
+
+  if (!requester || requester.role !== "admin") {
+    return res
+      .status(403)
+      .send({ message: "Only admins can change user roles." });
+  }
+
+  const target = await authUsers.findOne({ _id: new ObjectId(id) });
+
+  if (!target) {
+    return res.status(404).send({ message: "User not found." });
+  }
+
+  if (target.email === requesterEmail) {
+    return res
+      .status(403)
+      .send({ message: "You cannot change your own role." });
+  }
+
+  const update = { role, updatedAt: new Date() };
+
+  // BetterAuth reads the role from the "user" collection.
+  const result = await authUsers.updateOne(
+    { _id: target._id },
+    { $set: update }
+  );
+
+  // Keep the legacy "users" collection in sync when a record exists there.
+  await users.updateOne({ email: target.email }, { $set: update });
+
+  res.send({
+    acknowledged: result.acknowledged,
+    modifiedCount: result.modifiedCount,
+    user: { ...target, ...update, _id: target._id },
+  });
+});
+
+// Overview numbers for the admin dashboard.
+app.get("/stats", async (req, res) => {
+  const totalUsers = await authUsers.countDocuments({});
+  const totalTechnicians = await authUsers.countDocuments({
+    role: "technician",
+  });
+  const pendingServices = await services.countDocuments({
+    approvalStatus: "pending",
+  });
+
+  res.send({ totalUsers, totalTechnicians, pendingServices });
 });
 
 function escapeRegex(value) {
@@ -400,12 +474,16 @@ app.patch("/bookings/:id/status", async (req, res) => {
   });
 });
 
-// Payment history for the logged-in customer.
+// Payment history for the logged-in customer or technician.
 app.get("/payments", async (req, res) => {
   const query = {};
 
   if (req.query.customerEmail) {
     query.customerEmail = req.query.customerEmail;
+  }
+
+  if (req.query.technicianEmail) {
+    query.technicianEmail = req.query.technicianEmail;
   }
 
   const result = await payments.find(query).sort({ paidAt: -1 }).toArray();
