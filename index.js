@@ -268,6 +268,14 @@ app.post("/bookings", async (req, res) => {
 app.get("/bookings", async (req, res) => {
   const query = {};
 
+  if (req.query.bookingId) {
+    if (!ObjectId.isValid(req.query.bookingId)) {
+      return res.status(400).send({ message: "Invalid booking id." });
+    }
+
+    query._id = new ObjectId(req.query.bookingId);
+  }
+
   if (req.query.customerEmail) {
     query.customerEmail = req.query.customerEmail;
   }
@@ -402,6 +410,125 @@ app.get("/payments", async (req, res) => {
 
   const result = await payments.find(query).sort({ paidAt: -1 }).toArray();
   res.send(result);
+});
+
+// Record a verified Stripe payment for a completed booking.
+// The Next.js success page verifies the Checkout Session with Stripe first,
+// then posts the verified details here.
+app.post("/payments", async (req, res) => {
+  const { bookingId, customerEmail, sessionId, transactionId, amount, currency } =
+    req.body || {};
+
+  if (!bookingId || !ObjectId.isValid(bookingId)) {
+    return res.status(400).send({ message: "Invalid booking id." });
+  }
+
+  if (!sessionId) {
+    return res.status(400).send({ message: "Stripe session id is required." });
+  }
+
+  if (!customerEmail) {
+    return res.status(400).send({ message: "Customer email is required." });
+  }
+
+  const booking = await bookings.findOne({ _id: new ObjectId(bookingId) });
+
+  if (!booking) {
+    return res.status(404).send({ message: "Booking not found." });
+  }
+
+  if (booking.customerEmail !== customerEmail) {
+    return res
+      .status(403)
+      .send({ message: "This payment does not belong to the booking's customer." });
+  }
+
+  // Pay-after-service: only completed jobs can be paid.
+  if (booking.status !== "completed") {
+    return res
+      .status(409)
+      .send({ message: "Only completed bookings can be paid." });
+  }
+
+  // Duplicate payment protection: one payment record per booking.
+  const existingPayment = await payments.findOne({ bookingId });
+
+  if (existingPayment) {
+    return res.send({
+      acknowledged: true,
+      duplicate: true,
+      paymentId: existingPayment._id,
+      serviceTitle: existingPayment.serviceTitle,
+      amount: existingPayment.amount,
+    });
+  }
+
+  const numericAmount = Number(amount);
+
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    return res
+      .status(400)
+      .send({ message: "Payment amount must be a positive number." });
+  }
+
+  // The charged amount must match the final amount set by the technician.
+  if (Math.abs(numericAmount - Number(booking.finalAmount)) > 0.01) {
+    return res
+      .status(409)
+      .send({ message: "Payment amount does not match the booking total." });
+  }
+
+  // Flip unpaid -> paid atomically so two concurrent requests cannot both win.
+  const updateResult = await bookings.updateOne(
+    { _id: new ObjectId(bookingId), paymentStatus: "unpaid" },
+    { $set: { paymentStatus: "paid" } }
+  );
+
+  if (updateResult.modifiedCount === 0) {
+    const racedPayment = await payments.findOne({ bookingId });
+
+    if (racedPayment) {
+      return res.send({
+        acknowledged: true,
+        duplicate: true,
+        paymentId: racedPayment._id,
+        serviceTitle: racedPayment.serviceTitle,
+        amount: racedPayment.amount,
+      });
+    }
+
+    return res
+      .status(409)
+      .send({ message: "This booking has already been paid." });
+  }
+
+  const payment = {
+    bookingId,
+    serviceTitle: booking.serviceTitle,
+    customerName: booking.customerName,
+    customerEmail: booking.customerEmail,
+    technicianName: booking.technicianName,
+    technicianEmail: booking.technicianEmail,
+    amount: numericAmount,
+    currency: String(currency || "usd").toLowerCase(),
+    transactionId: String(transactionId || ""),
+    stripeSessionId: String(sessionId),
+    paymentStatus: "paid",
+    paidAt: new Date(),
+    // Marks this record as a FixMate payment so FixMate earnings can be
+    // totalled separately from other projects on the same Stripe account.
+    projectName: "FixMate",
+  };
+
+  const insertResult = await payments.insertOne(payment);
+
+  res.send({
+    acknowledged: true,
+    duplicate: false,
+    paymentId: insertResult.insertedId,
+    serviceTitle: payment.serviceTitle,
+    amount: payment.amount,
+  });
 });
 
 // Update user profile (name, phone, area/address, bio, profile photo)
