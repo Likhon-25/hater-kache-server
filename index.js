@@ -295,7 +295,49 @@ app.get("/api/admin/stats", verifyToken, verifyAdmin, async (req, res) => {
     approvalStatus: "pending",
   });
 
-  res.send({ totalUsers, totalTechnicians, pendingServices });
+  // Revenue numbers come straight from the payments collection.
+  const paidRows = await payments.find({}).toArray();
+
+  let totalRevenue = 0;
+  const payingCustomers = new Set();
+  const earningsByTechnician = {};
+
+  for (const payment of paidRows) {
+    totalRevenue += Number(payment.amount || 0);
+
+    if (payment.customerEmail) {
+      payingCustomers.add(payment.customerEmail);
+    }
+
+    const email = payment.technicianEmail || "unknown";
+    const key = email.toLowerCase();
+
+    if (!earningsByTechnician[key]) {
+      earningsByTechnician[key] = {
+        name: payment.technicianName || "Unknown technician",
+        email,
+        total: 0,
+        payments: 0,
+      };
+    }
+
+    earningsByTechnician[key].total += Number(payment.amount || 0);
+    earningsByTechnician[key].payments += 1;
+  }
+
+  const technicianEarnings = Object.values(earningsByTechnician).sort(
+    (a, b) => b.total - a.total,
+  );
+
+  res.send({
+    totalUsers,
+    totalTechnicians,
+    pendingServices,
+    totalRevenue: Math.round(totalRevenue * 100) / 100,
+    totalPayments: paidRows.length,
+    payingCustomers: payingCustomers.size,
+    technicianEarnings,
+  });
 });
 
 // Every service from every technician (admin panel), newest first.
