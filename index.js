@@ -503,6 +503,17 @@ app.get(
   },
 );
 
+// Latest six approved + available services for the home page.
+app.get("/api/services/latest", async (req, res) => {
+  const result = await services
+    .find({ approvalStatus: "approved", isAvailable: true })
+    .sort({ createdAt: -1 })
+    .limit(6)
+    .toArray();
+
+  res.send(result);
+});
+
 // Public single service. Unapproved or unavailable services are hidden.
 app.get("/api/services/:id", async (req, res) => {
   const { id } = req.params;
