@@ -152,7 +152,7 @@ async function stripeRequest(path, { method = "GET", body } = {}) {
 /* -------------------------------------------------------------------------- */
 
 app.get("/", (req, res) => {
-  res.send("FixMate server is running");
+  res.send("Hater Kache server is running");
 });
 
 /* -------------------------------------------------------------------------- */
@@ -1056,7 +1056,7 @@ app.post(
       "line_items[0][price_data][unit_amount]": String(
         Math.round(amount * 100),
       ),
-      "line_items[0][price_data][product_data][name]": `FixMate · ${
+      "line_items[0][price_data][product_data][name]": `Hater Kache · ${
         booking.serviceTitle || "Repair service"
       }`,
       "line_items[0][price_data][product_data][description]": `Booking #${booking._id} — pay after service`,
@@ -1115,7 +1115,7 @@ app.post("/api/payments", verifyToken, verifyCustomer, async (req, res) => {
   if (session.metadata?.projectName !== "FixMate") {
     return res
       .status(400)
-      .send({ message: "This payment session is not a FixMate payment." });
+      .send({ message: "This payment session is not a Hater Kache payment." });
   }
 
   if (session.metadata?.bookingId !== String(booking._id)) {
@@ -1239,7 +1239,7 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(` FixMate server is running on port: ${PORT}`);
+  console.log(` Hater Kache server is running on port: ${PORT}`);
 });
 
 export default app;
