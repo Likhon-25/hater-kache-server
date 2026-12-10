@@ -36,6 +36,24 @@ const users = db.collection("users");
 const services = db.collection("services");
 const bookings = db.collection("bookings");
 const payments = db.collection("payments");
+const categories = db.collection("categories");
+
+// Start with the default categories if the collection is still empty.
+const DEFAULT_CATEGORIES = [
+  "Air Conditioner",
+  "Refrigerator",
+  "Washing Machine",
+  "Kitchen Appliance",
+  "Electrical",
+  "Plumbing",
+  "Other",
+];
+
+if ((await categories.countDocuments()) === 0) {
+  await categories.insertMany(
+    DEFAULT_CATEGORIES.map((name) => ({ name, createdAt: new Date() })),
+  );
+}
 
 /* -------------------------------------------------------------------------- */
 /*                            Authentication guards                           */
@@ -347,6 +365,38 @@ app.get("/api/admin/bookings", verifyToken, verifyAdmin, async (req, res) => {
 app.get("/api/admin/payments", verifyToken, verifyAdmin, async (req, res) => {
   const result = await payments.find({}).sort({ paidAt: -1 }).toArray();
   res.send(result);
+});
+
+/* -------------------------------------------------------------------------- */
+/*                              Category APIs                                 */
+/* -------------------------------------------------------------------------- */
+
+// Public: every category, sorted by name. Used by the home page and filters.
+app.get("/api/categories", async (req, res) => {
+  const result = await categories.find({}).sort({ name: 1 }).toArray();
+  res.send(result);
+});
+
+// Admin: add a new category. The name must be unique (ignoring case).
+app.post("/api/categories", verifyToken, verifyAdmin, async (req, res) => {
+  const name = String(req.body?.name || "").trim();
+
+  if (!name) {
+    return res.status(400).send({ message: "Category name is required." });
+  }
+
+  const existing = await categories.findOne({
+    name: new RegExp(`^${escapeRegex(name)}$`, "i"),
+  });
+
+  if (existing) {
+    return res.status(409).send({ message: "This category already exists." });
+  }
+
+  const category = { name, createdAt: new Date() };
+  const result = await categories.insertOne(category);
+
+  res.status(201).send({ ...category, _id: result.insertedId });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -1138,3 +1188,5 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log(` FixMate server is running on port: ${PORT}`);
 });
+
+export default app;
